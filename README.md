@@ -4,7 +4,7 @@
 
 ### MarineTrack3D: Benchmarking Trustworthy 3D Joint Detection and Tracking with Hydrodynamic Priors on Dynamic Water Surfaces
 
-[![Paper](https://img.shields.io/badge/Manuscript-IEEE%20TPAMI%20Submission-b31b1b.svg)](#citation)
+
 [![Dataset](https://img.shields.io/badge/Annotations-Google%20Drive%20(CC%20BY--NC%204.0)-4285F4?logo=googledrive&logoColor=white)](https://drive.google.com/drive/folders/1DCJcoMeBOoOp6_PQm2buhlM_TeX4pGsK)
 [![Raw Data](https://img.shields.io/badge/Raw%20Sensors-Pohang%20Canal%20Dataset-0077b6.svg)](https://sites.google.com/view/pohang-canal-dataset/home)
 [![Framework](https://img.shields.io/badge/MMDetection3D-v1.4.0-blue.svg)](https://github.com/open-mmlab/mmdetection3d)
