@@ -10,7 +10,7 @@
 [![Framework](https://img.shields.io/badge/MMDetection3D-v1.4.0-blue.svg)](https://github.com/open-mmlab/mmdetection3d)
 [![License](https://img.shields.io/badge/Code%20License-Apache%202.0-green.svg)](LICENSE)
 
-**Runwei Guan**, **Shaofeng Liang**, **Guanhua Ding**, **Xiaolou Sun**, **Dongming Wu**, **Daizong Liu**, **Xiaohui Zhu**, **Wanjie Sun**, **Henghui Ding**, **Xiangyu Yue**, **Ryan Wen Liu**, and **Hui Xiong** (Fellow, IEEE)
+**Runwei Guan**, **Shaofeng Liang**, **Guanhua Ding**, **Xiaolou Sun**, **Dongming Wu**, **Xiaohui Zhu**, **Wanjie Sun**, **Henghui Ding**, **Xiangyu Yue**, **Ryan Wen Liu**, and **Hui Xiong** (Fellow, IEEE)
 
 <p align="center">
   <img src="assets/teaser.jpg" width="96%" alt="MarineTrack3D Multi-Frame 3D Tracking Showcase"/>
