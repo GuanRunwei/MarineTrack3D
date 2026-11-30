@@ -495,31 +495,7 @@ MarineTrack3D/
 
 If you find **MarineTrack3D**, **Hydro-Track3D**, or **ROW-Fusion** helpful in your research, please consider citing our work as well as the upstream **Pohang Canal Dataset** (and **LCOD** if using the cross-dataset configs):
 
-```bibtex
-@article{guan2026marinetrack3d,
-  title   = {MarineTrack3D: Benchmarking Trustworthy 3D Joint Detection and Tracking with Hydrodynamic Priors on Dynamic Water Surfaces},
-  author  = {Guan, Runwei and Liang, Shaofeng and Ding, Guanhua and Sun, Xiaolou and Wu, Dongming and Liu, Daizong and Zhu, Xiaohui and Sun, Wanjie and Ding, Henghui and Yue, Xiangyu and Liu, Ryan Wen and Xiong, Hui},
-  journal = {IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI) Submission},
-  year    = {2026}
-}
 
-@article{chung2023pohang,
-  title   = {Pohang Canal Dataset: A Multimodal Maritime Dataset for Autonomous Navigation in Restricted Waters},
-  author  = {Chung, Dongha and Kim, Jonghwi and Lee, Changyu and Kim, Jinwhan},
-  journal = {The International Journal of Robotics Research (IJRR)},
-  volume  = {42},
-  number  = {12},
-  pages   = {1104--1114},
-  year    = {2023}
-}
-
-@inproceedings{griesser2024enhancing,
-  title     = {Enhancing Inland Water Safety: The Lake Constance Obstacle Detection Benchmark},
-  author    = {Griesser, Dennis and Franz, Matthias O. and Umlauf, Georg},
-  booktitle = {IEEE International Conference on Robotics and Automation (ICRA)},
-  year      = {2024}
-}
-```
 
 ---
 
