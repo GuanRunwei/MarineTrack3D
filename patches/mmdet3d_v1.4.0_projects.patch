@@ -1,0 +1,499 @@
+diff --git a/projects/BEVFusion/bevfusion/__init__.py b/projects/BEVFusion/bevfusion/__init__.py
+index db06d3af..daa61f22 100644
+--- a/projects/BEVFusion/bevfusion/__init__.py
++++ b/projects/BEVFusion/bevfusion/__init__.py
+@@ -8,7 +8,7 @@ from .transforms_3d import (BEVFusionGlobalRotScaleTrans,
+                             BEVFusionRandomFlip3D, GridMask, ImageAug3D)
+ from .transfusion_head import ConvFuser, TransFusionHead
+ from .utils import (BBoxBEVL1Cost, HeuristicAssigner3D, HungarianAssigner3D,
+-                    IoU3DCost)
++                    IoU3DCost, TransFusionPoseBBoxCoder)
+ 
+ __all__ = [
+     'BEVFusion', 'TransFusionHead', 'ConvFuser', 'ImageAug3D', 'GridMask',
+@@ -16,5 +16,5 @@ __all__ = [
+     'HeuristicAssigner3D', 'DepthLSSTransform', 'LSSTransform',
+     'BEVLoadMultiViewImageFromFiles', 'BEVFusionSparseEncoder',
+     'TransformerDecoderLayer', 'BEVFusionRandomFlip3D',
+-    'BEVFusionGlobalRotScaleTrans'
++    'BEVFusionGlobalRotScaleTrans', 'TransFusionPoseBBoxCoder'
+ ]
+diff --git a/projects/BEVFusion/bevfusion/bevfusion.py b/projects/BEVFusion/bevfusion/bevfusion.py
+index 9f56934e..1bb8513d 100644
+--- a/projects/BEVFusion/bevfusion/bevfusion.py
++++ b/projects/BEVFusion/bevfusion/bevfusion.py
+@@ -33,12 +33,15 @@ class BEVFusion(Base3DDetector):
+         bbox_head: Optional[dict] = None,
+         init_cfg: OptMultiConfig = None,
+         seg_head: Optional[dict] = None,
++        cam_dropout: float = 0.0,
+         **kwargs,
+     ) -> None:
+         voxelize_cfg = data_preprocessor.pop('voxelize_cfg')
+         super().__init__(
+             data_preprocessor=data_preprocessor, init_cfg=init_cfg)
+ 
++        self.cam_dropout = cam_dropout
++
+         self.voxelize_reduce = voxelize_cfg.pop('voxelize_reduce')
+         self.pts_voxel_layer = Voxelization(**voxelize_cfg)
+ 
+@@ -268,6 +271,9 @@ class BEVFusion(Base3DDetector):
+                                                 camera2lidar, img_aug_matrix,
+                                                 lidar_aug_matrix,
+                                                 batch_input_metas)
++            if (self.training and self.cam_dropout > 0
++                    and torch.rand(1).item() < self.cam_dropout):
++                img_feature = img_feature * 0.0  # keep the graph: DDP needs grads
+             features.append(img_feature)
+         pts_feature = self.extract_pts_feat(batch_inputs_dict)
+         features.append(pts_feature)
+diff --git a/projects/BEVFusion/bevfusion/transfusion_head.py b/projects/BEVFusion/bevfusion/transfusion_head.py
+index 72f76b90..1a39be19 100644
+--- a/projects/BEVFusion/bevfusion/transfusion_head.py
++++ b/projects/BEVFusion/bevfusion/transfusion_head.py
+@@ -374,6 +374,11 @@ class TransFusionHead(nn.Module):
+             batch_vel = None
+             if 'vel' in preds_dict[0]:
+                 batch_vel = preds_dict[0]['vel'][..., -self.num_proposals:]
++            elif 'pitch' in preds_dict[0]:
++                batch_vel = torch.cat([
++                    preds_dict[0]['pitch'][..., -self.num_proposals:],
++                    preds_dict[0]['roll'][..., -self.num_proposals:]
++                ], dim=1)
+ 
+             temp = self.bbox_coder.decode(
+                 batch_score,
+@@ -595,6 +600,9 @@ class TransFusionHead(nn.Module):
+         rot = copy.deepcopy(preds_dict['rot'].detach())
+         if 'vel' in preds_dict.keys():
+             vel = copy.deepcopy(preds_dict['vel'].detach())
++        elif 'pitch' in preds_dict.keys():  # 9-DoF: attitude in the vel slot
++            vel = torch.cat([preds_dict['pitch'].detach(),
++                             preds_dict['roll'].detach()], dim=1)
+         else:
+             vel = None
+ 
+@@ -620,8 +628,8 @@ class TransFusionHead(nn.Module):
+ 
+             if self.train_cfg.assigner.type == 'HungarianAssigner3D':
+                 assign_result = self.bbox_assigner.assign(
+-                    bboxes_tensor_layer,
+-                    gt_bboxes_tensor,
++                    bboxes_tensor_layer[:, :7],
++                    gt_bboxes_tensor[:, :7],
+                     gt_labels_3d,
+                     score_layer,
+                     self.train_cfg,
+@@ -850,6 +858,13 @@ class TransFusionHead(nn.Module):
+                                   dim=1).permute(
+                                       0, 2,
+                                       1)  # [BS, num_proposals, code_size]
++            if 'pitch' in preds_dict.keys():
++                sl = slice(idx_layer * self.num_proposals,
++                           (idx_layer + 1) * self.num_proposals)
++                preds = torch.cat([
++                    preds.permute(0, 2, 1), preds_dict['pitch'][..., sl],
++                    preds_dict['roll'][..., sl]
++                ], dim=1).permute(0, 2, 1)
+             code_weights = self.train_cfg.get('code_weights', None)
+             layer_bbox_weights = bbox_weights[:, idx_layer *
+                                               self.num_proposals:(idx_layer +
+diff --git a/projects/BEVFusion/bevfusion/utils.py b/projects/BEVFusion/bevfusion/utils.py
+index 8333a291..4b5e0b60 100644
+--- a/projects/BEVFusion/bevfusion/utils.py
++++ b/projects/BEVFusion/bevfusion/utils.py
+@@ -148,6 +148,38 @@ class TransFusionBBoxCoder(BaseBBoxCoder):
+         return predictions_dicts
+ 
+ 
++@TASK_UTILS.register_module()
++class TransFusionPoseBBoxCoder(TransFusionBBoxCoder):
++    """TransFusionBBoxCoder for 9-DoF boxes [x,y,z,l,w,h,yaw,pitch,roll].
++
++    code_size 12 = the 8 standard codes + (sin, cos) of pitch and roll. The
++    attitude prediction (4 channels: sin_p, cos_p, sin_r, cos_r) is passed in
++    the slot stock TransFusionHead reserves for velocity and decoded back to
++    angles here, so the head's NMS / loss plumbing is shared.
++    """
++
++    def __init__(self, *args, code_size=12, **kwargs):
++        super().__init__(*args, code_size=code_size, **kwargs)
++
++    def encode(self, dst_boxes):
++        t = super().encode(dst_boxes[:, :7])
++        pitch, roll = dst_boxes[:, 7], dst_boxes[:, 8]
++        t[:, 8], t[:, 9] = torch.sin(pitch), torch.cos(pitch)
++        t[:, 10], t[:, 11] = torch.sin(roll), torch.cos(roll)
++        return t
++
++    def decode(self, heatmap, rot, dim, center, height, vel, filter=False):
++        out = super().decode(heatmap, rot, dim, center, height, vel, filter)
++        for d in out:
++            b = d['bboxes']  # [N, 7 + 4]
++            d['bboxes'] = torch.cat([
++                b[:, :7],
++                torch.atan2(b[:, 7:8], b[:, 8:9]),
++                torch.atan2(b[:, 9:10], b[:, 10:11])
++            ], 1)
++        return out
++
++
+ @TASK_UTILS.register_module()
+ class BBoxBEVL1Cost(object):
+ 
+diff --git a/projects/PETR/petr/cp_fpn.py b/projects/PETR/petr/cp_fpn.py
+index 02c90248..72bc60a8 100644
+--- a/projects/PETR/petr/cp_fpn.py
++++ b/projects/PETR/petr/cp_fpn.py
+@@ -14,7 +14,7 @@ from mmdet3d.registry import MODELS
+ 
+ # This FPN remove unused parameters which can used with checkpoint
+ # (with_cp = True)
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class CPFPN(BaseModule):
+     r"""Feature Pyramid Network.
+ 
+diff --git a/projects/PETR/petr/hungarian_assigner_3d.py b/projects/PETR/petr/hungarian_assigner_3d.py
+index 86003232..6c77a6aa 100644
+--- a/projects/PETR/petr/hungarian_assigner_3d.py
++++ b/projects/PETR/petr/hungarian_assigner_3d.py
+@@ -11,7 +11,7 @@ import torch
+ from mmdet.models.task_modules import AssignResult, BaseAssigner
+ 
+ from mmdet3d.registry import TASK_UTILS
+-from projects.PETR.petr.utils import normalize_bbox
++from projects.PETR.petr.utils import normalize_bbox, denormalize_bbox
+ 
+ try:
+     from scipy.optimize import linear_sum_assignment
+@@ -19,7 +19,7 @@ except ImportError:
+     linear_sum_assignment = None
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class HungarianAssigner3D(BaseAssigner):
+     """Computes one-to-one matching between predictions and ground truth. This
+     class computes an assignment between the targets and the predictions based
+@@ -50,10 +50,12 @@ class HungarianAssigner3D(BaseAssigner):
+                  cls_cost=dict(type='ClassificationCost', weight=1.),
+                  reg_cost=dict(type='BBoxL1Cost', weight=1.0),
+                  iou_cost=dict(type='IoUCost', weight=0.0),
++                 iou_calculator=dict(type='BboxOverlaps3D', coordinate='lidar'),
+                  pc_range=None):
+         self.cls_cost = TASK_UTILS.build(cls_cost)
+         self.reg_cost = TASK_UTILS.build(reg_cost)
+         self.iou_cost = TASK_UTILS.build(iou_cost)
++        self.iou_calculator = TASK_UTILS.build(iou_calculator)
+         self.pc_range = pc_range
+ 
+     def assign(self,
+@@ -108,7 +110,7 @@ class HungarianAssigner3D(BaseAssigner):
+                 # No ground truth, assign all to background
+                 assigned_gt_inds[:] = 0
+             return AssignResult(
+-                num_gts, assigned_gt_inds, None, labels=assigned_labels)
++                num_gts, assigned_gt_inds, bbox_pred.new_zeros(num_bboxes), labels=assigned_labels)
+ 
+         # 2. compute the weighted costs
+         # classification and bboxcost.
+@@ -116,6 +118,8 @@ class HungarianAssigner3D(BaseAssigner):
+         # regression L1 cost
+         normalized_gt_bboxes = normalize_bbox(gt_bboxes, self.pc_range)
+         reg_cost = self.reg_cost(bbox_pred[:, :8], normalized_gt_bboxes[:, :8])
++        decoded_bbox_pred = denormalize_bbox(bbox_pred, self.pc_range)
++        iou = self.iou_calculator(decoded_bbox_pred[:, :7], gt_bboxes[:, :7])
+ 
+         # weighted sum of above two costs
+         cost = cls_cost + reg_cost
+@@ -138,5 +142,9 @@ class HungarianAssigner3D(BaseAssigner):
+         # assign foregrounds based on matching results
+         assigned_gt_inds[matched_row_inds] = matched_col_inds + 1
+         assigned_labels[matched_row_inds] = gt_labels[matched_col_inds]
++
++        max_overlaps = torch.zeros_like(iou.max(1).values)
++        max_overlaps[matched_row_inds] = iou[matched_row_inds,
++                                             matched_col_inds]
+         return AssignResult(
+-            num_gts, assigned_gt_inds, None, labels=assigned_labels)
++            num_gts, assigned_gt_inds, max_overlaps, labels=assigned_labels)
+diff --git a/projects/PETR/petr/match_cost.py b/projects/PETR/petr/match_cost.py
+index ee48d4ba..4e39ee2a 100644
+--- a/projects/PETR/petr/match_cost.py
++++ b/projects/PETR/petr/match_cost.py
+@@ -180,7 +180,7 @@ def bbox_overlaps(bboxes1, bboxes2, mode='iou', is_aligned=False, eps=1e-6):
+     return gious
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class BBox3DL1Cost(object):
+     """BBox3DL1Cost.
+ 
+@@ -206,7 +206,7 @@ class BBox3DL1Cost(object):
+         return bbox_cost * self.weight
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class FocalLossCost:
+     """FocalLossCost.
+      Args:
+@@ -299,7 +299,7 @@ class FocalLossCost:
+             return self._focal_loss_cost(cls_pred, gt_labels)
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class IoUCost:
+     """IoUCost.
+      Args:
+diff --git a/projects/PETR/petr/nms_free_coder.py b/projects/PETR/petr/nms_free_coder.py
+index d1415d4c..c2a449b7 100644
+--- a/projects/PETR/petr/nms_free_coder.py
++++ b/projects/PETR/petr/nms_free_coder.py
+@@ -15,7 +15,7 @@ from mmdet3d.registry import TASK_UTILS
+ from projects.PETR.petr.utils import denormalize_bbox
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class NMSFreeCoder(BaseBBoxCoder):
+     """Bbox coder for NMS-free detector.
+ 
+@@ -128,7 +128,7 @@ class NMSFreeCoder(BaseBBoxCoder):
+         return predictions_list
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class NMSFreeClsCoder(BaseBBoxCoder):
+     """Bbox coder for NMS-free detector.
+ 
+diff --git a/projects/PETR/petr/petr.py b/projects/PETR/petr/petr.py
+index d4acff66..114f8121 100644
+--- a/projects/PETR/petr/petr.py
++++ b/projects/PETR/petr/petr.py
+@@ -17,12 +17,13 @@ from mmdet3d.structures.ops import bbox3d2result
+ from .grid_mask import GridMask
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETR(MVXTwoStageDetector):
+     """PETR."""
+ 
+     def __init__(self,
+                  use_grid_mask=False,
++                 pts_voxel_encoder=None,
+                  pts_voxel_layer=None,
+                  pts_middle_encoder=None,
+                  pts_fusion_layer=None,
+@@ -39,7 +40,7 @@ class PETR(MVXTwoStageDetector):
+                  data_preprocessor=None,
+                  **kwargs):
+         super(PETR,
+-              self).__init__(pts_voxel_layer, pts_middle_encoder,
++              self).__init__(pts_voxel_encoder or pts_voxel_layer, pts_middle_encoder,
+                              pts_fusion_layer, img_backbone, pts_backbone,
+                              img_neck, pts_neck, pts_bbox_head, img_roi_head,
+                              img_rpn_head, train_cfg, test_cfg, init_cfg,
+diff --git a/projects/PETR/petr/petr_head.py b/projects/PETR/petr/petr_head.py
+index acebd627..0c2dbf72 100644
+--- a/projects/PETR/petr/petr_head.py
++++ b/projects/PETR/petr/petr_head.py
+@@ -43,7 +43,7 @@ def pos2posemb3d(pos, num_pos_feats=128, temperature=10000):
+     return posemb
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRHead(AnchorFreeHead):
+     """Implements the DETR transformer head. See `paper: End-to-End Object
+     Detection with Transformers.
+@@ -90,13 +90,12 @@ class PETRHead(AnchorFreeHead):
+                  code_weights=None,
+                  bbox_coder=None,
+                  loss_cls=dict(
+-                     type='CrossEntropyLoss',
+-                     bg_cls_weight=0.1,
+-                     use_sigmoid=False,
++                     type='mmdet.CrossEntropyLoss',
++                     use_sigmoid=True,
+                      loss_weight=1.0,
+                      class_weight=1.0),
+-                 loss_bbox=dict(type='L1Loss', loss_weight=5.0),
+-                 loss_iou=dict(type='GIoULoss', loss_weight=2.0),
++                 loss_bbox=dict(type='mmdet.L1Loss', loss_weight=5.0),
++                 loss_iou=dict(type='mmdet.GIoULoss', loss_weight=2.0),
+                  train_cfg=dict(
+                      assigner=dict(
+                          type='HungarianAssigner',
+@@ -114,6 +113,7 @@ class PETRHead(AnchorFreeHead):
+                  position_range=[-65, -65, -8.0, 65, 65, 8.0],
+                  init_cfg=None,
+                  normedlinear=False,
++                 num_pred: int = 6,
+                  **kwargs):
+         # NOTE here use `AnchorFreeHead` instead of `TransformerHead`,
+         # since it brings inconvenience when the initialization of
+@@ -193,7 +193,7 @@ class PETRHead(AnchorFreeHead):
+             f' and {num_feats}.'
+         self.act_cfg = transformer.get('act_cfg',
+                                        dict(type='ReLU', inplace=True))
+-        self.num_pred = 6
++        self.num_pred = num_pred
+         self.normedlinear = normedlinear
+         super(PETRHead, self).__init__(
+             num_classes=num_classes,
+@@ -215,7 +215,7 @@ class PETRHead(AnchorFreeHead):
+         # if self.with_multiview or not self.with_position:
+         #     self.positional_encoding = build_positional_encoding(
+         #         positional_encoding)
+-        self.positional_encoding = TASK_UTILS.build(positional_encoding)
++        self.positional_encoding = MODELS.build(positional_encoding) if positional_encoding['type'] in MODELS or positional_encoding['type'].startswith('mmdet.') else TASK_UTILS.build(positional_encoding)
+         self.transformer = MODELS.build(transformer)
+         self.code_weights = nn.Parameter(
+             torch.tensor(self.code_weights, requires_grad=False),
+@@ -584,7 +584,8 @@ class PETRHead(AnchorFreeHead):
+         bbox_weights = torch.zeros_like(bbox_pred)
+         bbox_weights[pos_inds] = 1.0
+         # DETR
+-        bbox_targets[pos_inds] = sampling_result.pos_gt_bboxes
++        if pos_inds.numel() > 0:
++            bbox_targets[pos_inds] = sampling_result.pos_gt_bboxes
+         return (labels, label_weights, bbox_targets, bbox_weights, pos_inds,
+                 neg_inds)
+ 
+diff --git a/projects/PETR/petr/petr_transformer.py b/projects/PETR/petr/petr_transformer.py
+index dbb4cc33..9c219dfe 100644
+--- a/projects/PETR/petr/petr_transformer.py
++++ b/projects/PETR/petr/petr_transformer.py
+@@ -23,7 +23,7 @@ from mmengine.model.weight_init import xavier_init
+ from mmdet3d.registry import MODELS, TASK_UTILS
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRTransformer(BaseModule):
+     """Implements the DETR transformer. Following the official DETR
+     implementation, this module copy-paste from torch.nn.Transformer with
+@@ -106,7 +106,7 @@ class PETRTransformer(BaseModule):
+         return out_dec, memory
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRDNTransformer(BaseModule):
+     """Implements the DETR transformer. Following the official DETR
+     implementation, this module copy-paste from torch.nn.Transformer with
+@@ -195,7 +195,7 @@ class PETRDNTransformer(BaseModule):
+         return out_dec, memory
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRTransformerDecoderLayer(BaseTransformerLayer):
+     """Implements decoder layer in DETR transformer.
+ 
+@@ -312,7 +312,7 @@ class PETRTransformerDecoderLayer(BaseTransformerLayer):
+         return x
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRMultiheadAttention(BaseModule):
+     """A wrapper for ``torch.nn.MultiheadAttention``.
+ 
+@@ -457,7 +457,7 @@ class PETRMultiheadAttention(BaseModule):
+         return identity + self.dropout_layer(self.proj_drop(out))
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRTransformerEncoder(TransformerLayerSequence):
+     """TransformerEncoder of DETR.
+ 
+@@ -489,7 +489,7 @@ class PETRTransformerEncoder(TransformerLayerSequence):
+         return x
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class PETRTransformerDecoder(TransformerLayerSequence):
+     """Implements the decoder in DETR transformer.
+ 
+diff --git a/projects/PETR/petr/positional_encoding.py b/projects/PETR/petr/positional_encoding.py
+index 2fb0a007..b8ab737b 100644
+--- a/projects/PETR/petr/positional_encoding.py
++++ b/projects/PETR/petr/positional_encoding.py
+@@ -13,7 +13,7 @@ from mmengine.model import BaseModule
+ from mmdet3d.registry import MODELS, TASK_UTILS
+ 
+ 
+-@TASK_UTILS.register_module()
++@TASK_UTILS.register_module(force=True)
+ class SinePositionalEncoding3D(BaseModule):
+     """Position encoding with sine and cosine functions. See `End-to-End Object
+     Detection with Transformers.
+@@ -113,7 +113,7 @@ class SinePositionalEncoding3D(BaseModule):
+         return repr_str
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class LearnedPositionalEncoding3D(BaseModule):
+     """Position embedding with learnable embedding weights.
+ 
+diff --git a/projects/PETR/petr/transforms_3d.py b/projects/PETR/petr/transforms_3d.py
+index fa43f495..a1539c94 100644
+--- a/projects/PETR/petr/transforms_3d.py
++++ b/projects/PETR/petr/transforms_3d.py
+@@ -8,7 +8,7 @@ from mmdet3d.registry import TRANSFORMS
+ from mmdet3d.structures.bbox_3d import LiDARInstance3DBoxes
+ 
+ 
+-@TRANSFORMS.register_module()
++@TRANSFORMS.register_module(force=True)
+ class ResizeCropFlipImage(BaseTransform):
+     """Random resize, Crop and flip the image
+     Args:
+@@ -121,7 +121,7 @@ class ResizeCropFlipImage(BaseTransform):
+         return resize, resize_dims, crop, flip, rotate
+ 
+ 
+-@TRANSFORMS.register_module()
++@TRANSFORMS.register_module(force=True)
+ class GlobalRotScaleTransImage(BaseTransform):
+     """Random resize, Crop and flip the image
+     Args:
+diff --git a/projects/PETR/petr/utils.py b/projects/PETR/petr/utils.py
+index edf2b763..7c670df6 100644
+--- a/projects/PETR/petr/utils.py
++++ b/projects/PETR/petr/utils.py
+@@ -52,8 +52,8 @@ def denormalize_bbox(normalized_bboxes, pc_range):
+     height = height.exp()
+     if normalized_bboxes.size(-1) > 8:
+         # velocity
+-        vx = normalized_bboxes[:, 8:9]
+-        vy = normalized_bboxes[:, 9:10]
++        vx = normalized_bboxes[..., 8:9]
++        vy = normalized_bboxes[..., 9:10]
+         denormalized_bboxes = torch.cat(
+             [cx, cy, cz, length, width, height, rot, vx, vy], dim=-1)
+     else:
+diff --git a/projects/PETR/petr/vovnetcp.py b/projects/PETR/petr/vovnetcp.py
+index 62f0fdea..a9a2796c 100644
+--- a/projects/PETR/petr/vovnetcp.py
++++ b/projects/PETR/petr/vovnetcp.py
+@@ -342,7 +342,7 @@ class _OSA_stage(nn.Sequential):
+             )
+ 
+ 
+-@MODELS.register_module()
++@MODELS.register_module(force=True)
+ class VoVNetCP(BaseModule):
+ 
+     def __init__(self,

@@ -1,0 +1,36 @@
+# Python & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Logs, checkpoints, and outputs
+work_dirs/
+*.pth
+*.pt
+*.ckpt
+*.log
+*.out
+*.pkl
+*.npz
+*.npy
+*.tar.gz
+*.zip
+
+# Dataset directories (raw sensors & downloaded annotations)
+dataset/
+data/
+points4/
+
+# IDE & OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.bak*
+*~
+.ipynb_checkpoints/

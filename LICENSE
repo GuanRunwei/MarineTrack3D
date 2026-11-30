@@ -1,0 +1,39 @@
+===========================================================================
+DUAL LICENSE NOTICE FOR MARINETRACK3D / HYDRO-TRACK3D
+===========================================================================
+
+1. SOURCE CODE LICENSE (Apache License 2.0)
+---------------------------------------------------------------------------
+All source code, configuration files, training/evaluation scripts, and tools
+in this repository are licensed under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with the
+License. You may obtain a copy of the License at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Copyright (c) 2026 Runwei Guan et al. (MarineTrack3D Authors).
+
+Portions of `projects/JDT3D/` and `patches/` build upon OpenMMLab
+MMDetection3D (Apache 2.0) and JDT3D; original copyright notices are
+retained in the respective source files.
+
+
+2. DATASET ANNOTATIONS LICENSE (CC BY-NC 4.0)
+---------------------------------------------------------------------------
+All MarineTrack3D 9-DoF 3D bounding-box and tracking annotations, split
+tables, clip manifests, and precomputed Gyro-RANSAC ego-poses hosted on
+Google Drive are licensed under the Creative Commons Attribution-
+NonCommercial 4.0 International License (CC BY-NC 4.0):
+
+    https://creativecommons.org/licenses/by-nc/4.0/
+
+Raw LiDAR point clouds, stereo imagery, IMU streams, and calibration files
+belong to the upstream Pohang Canal Dataset (Chung et al., IJRR 2023) and
+must be obtained directly from the official Pohang Canal Dataset release
+under its original terms of use.

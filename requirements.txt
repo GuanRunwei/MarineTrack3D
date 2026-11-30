@@ -1,0 +1,21 @@
+# Core deep learning & OpenMMLab stack (tested with PyTorch 2.0+ / CUDA 11.8+ & MMDetection3D v1.4.0)
+# Install PyTorch, MMCV, MMDetection, and MMDetection3D following the README instructions first.
+mmengine>=0.10.0
+mmcv>=2.0.0rc4,<2.2.0
+mmdet>=3.0.0,<3.4.0
+mmdet3d==1.4.0
+
+# Numerical, geometric & evaluation utilities
+numpy>=1.23.0,<2.0.0
+scipy>=1.10.0
+scikit-learn>=1.2.0
+shapely>=2.0.0
+nuscenes-devkit>=1.1.10
+pyquaternion>=0.9.9
+motmetrics>=1.4.0
+filterpy>=1.4.5
+opencv-python>=4.7.0
+Pillow>=9.5.0
+matplotlib>=3.7.0
+tqdm>=4.65.0
+prettytable>=3.7.0
